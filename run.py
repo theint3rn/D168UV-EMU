@@ -205,6 +205,14 @@ def main():
             cmds.append(cmd)
             lines.append('then_cmd "%s" %d "%s"' % (tf, len(cmds) - 1, to))
         open(tf, "w").write("\n".join(cmds) + "\n")
+        if a.elf:                                # cfw stack high-water (startup.c paint) at the end -> stack.txt
+            sa = elf_syms(a.elf).get("g_stack_free_min")
+            if sa:
+                sf = os.path.join(out, "stack_cmd.txt")
+                if os.path.exists(os.path.join(out, "stack.txt")):
+                    os.remove(os.path.join(out, "stack.txt"))
+                open(sf, "w").write("sysbus ReadDoubleWord 0x%08X\n" % (sa & ~1))
+                lines.append('then_cmd "%s" 0 "%s"' % (sf, os.path.join(out, "stack.txt")))
         lines.append('dump_state "%s"' % os.path.join(out, "state.txt"))
         if have_lcd:
             lines.append("lcd Screenshot @%s" % os.path.join(out, "lcd.ppm"))

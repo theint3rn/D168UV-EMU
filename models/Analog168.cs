@@ -8,7 +8,8 @@
 // The DMA controller is Renode's plain model and the ADC raises no request, so this model writes the samples
 // itself: it finds the DMA1 channel whose CPAR = ADC1 ODT (0x4001244C), writes into CMAR + 2*pos and updates CNDTR.
 //
-// Values: slot of ch10 = discriminator / audio (stream or Set), ch11 = battery, ch12 = aux.
+// Values: slot of ch10 = discriminator / audio (stream or Set), ch11 = battery, ch12 = aux. The cfw puts ch11 / ch12
+// in the preempted group (CTRL1 PCAUTOEN): the model fills PDT1..4 from PSQ every 1 ms.
 // Stream: .raw int16 LE (rate given) / .wav PCM16 / .adc16 (12-bit counts as the ADC reads them, e.g. a TX
 // capture from dac Capture or the D890UV cfw streams). value = 2048 + s*gain/16 (.raw/.wav) or 2048 + (c-2048)*gain.
 // Monitor (device "analog"):
@@ -196,12 +197,27 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                 if(entryHz > 0) { machine.ClockSource.TryRemoveClockEntry(Sample); entryHz = 0; }
                 if(triggered) { entryHz = (long)Math.Round(fwRate); machine.ClockSource.AddClockEntry(new ClockEntry(1, (ulong)entryHz, Sample, this, "analog168-trg")); }
             }
+            Preempted();
             if(triggered || ch <= 0) { return; }
             // free-running (stock): current values into the DMA buffer, one scan
             for(int i = 0; i < scan.Length; i++)
             {
                 int c = scan[i];
                 bus.WriteWord(cmar + (ulong)(2 * i), c == DiscChannel ? Disc(Now()) : values[c]);
+            }
+        }
+
+        // preempted group with PCAUTOEN (F1 JAUTO, cfw drivers/adc.c: battery ch11 + ch12 after every scan): the
+        // results sit in PDT1..4; refreshed every 1 ms here (F1 order: a sequence of len n runs slots 4-n .. 3)
+        private void Preempted()
+        {
+            if((Reg(0x04) & (1u << 10)) == 0 || (Reg(0x08) & 1) == 0) { return; }
+            uint psq = Reg(0x38);
+            int len = (int)((psq >> 20) & 3) + 1;
+            for(int i = 0; i < len; i++)
+            {
+                int c = (int)((psq >> (5 * (4 - len + i))) & 0x1F);
+                regs[0x3C + 4 * i] = c < values.Length ? (uint)values[c] : 0u;
             }
         }
 
