@@ -59,6 +59,29 @@ def make_platform(out, systick=None, nand=None):
     return dst
 
 
+def run_wall(cmd, cwd, limit):
+    """Run Renode with a wall-clock watchdog. subprocess timeouts use CLOCK_MONOTONIC, which stops while the host
+    sleeps, so a run caught by a suspend never timed out (13 h runs). time.time() counts the sleep too.
+    Returns (console, timed_out). On expiry Renode is sent SIGTERM, then SIGKILL after 10 s."""
+    import tempfile
+    with tempfile.TemporaryFile("w+") as f:
+        p = subprocess.Popen(cmd, cwd=cwd, stdout=f, stderr=subprocess.STDOUT, text=True)
+        end, timed_out = time.time() + limit, False
+        while p.poll() is None:
+            if time.time() > end:
+                timed_out = True
+                p.terminate()
+                try:
+                    p.wait(10)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait()
+                break
+            time.sleep(1)
+        f.seek(0)
+        return f.read(), timed_out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--elf", help="ELF to load instead of the stock image")
@@ -238,11 +261,9 @@ def main():
     if a.gdb:
         return subprocess.call(cmd + ["-P", "1334"])
     t0 = time.time()
-    try:
-        p = subprocess.run(cmd + ["-P", "-1"], cwd=HERE, capture_output=True, text=True, timeout=a.timeout)
-        console = p.stdout + p.stderr
-    except subprocess.TimeoutExpired as e:
-        console = "HOST TIMEOUT after %ds" % a.timeout
+    console, late = run_wall(cmd + ["-P", "-1"], HERE, a.timeout)
+    if late:
+        console += "\nHOST TIMEOUT after %ds (wall clock)" % a.timeout
     open(os.path.join(out, "console.txt"), "w").write(console)
     st = os.path.join(out, "state.txt")
     state = open(st).read() if os.path.exists(st) else ""

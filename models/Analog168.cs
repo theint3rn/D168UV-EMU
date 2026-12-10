@@ -43,6 +43,26 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         public bool StreamLoop { get; set; }
         public bool Loop { get { return StreamLoop; } set { StreamLoop = value; } }
         public bool StreamGate { get; set; }
+        // Weak-signal model (0 = off): with a carrier, Gaussian discriminator noise is added to the stream, sigma =
+        // NoiseHz * 10^(-(dBm - CnrFloorDbm) / 20) Hz (0.25 ADC counts per Hz), dBm = rf0's received level. A simple
+        // carrier-to-noise model (not the real chip's): CNR 0 dB at CnrFloorDbm, e.g. analog CnrFloorDbm -121.
+        public double CnrFloorDbm { get; set; }
+        // seed of the noise generator (weak-signal model and StreamGate noise); set it to repeat a run with other noise
+        public int NoiseSeed { get { return noiseSeed; } set { noiseSeed = value; rng = new Random(value); } }
+        private int noiseSeed = 7;
+        public double NoiseHz { get; set; } = 3000;
+        private double RfDbm()
+        {
+            IPeripheral p;
+            if(!machine.TryGetByName("sysbus.rf0", out p)) { return 0; }
+            var rf = p as D890RfTransceiver;
+            return rf == null ? 0 : rf.Dbm;
+        }
+        private double Gauss()
+        {
+            double u1 = 1.0 - rng.NextDouble(), u2 = rng.NextDouble();
+            return Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
+        }
         public int DiscChannel { get; set; } = 10;
 
         public void Reset() { regs.Clear(); }
@@ -105,7 +125,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         }
 
         // ---------------- internals ----------------
-        private readonly Random rng = new Random(7);
+        private Random rng = new Random(7);
         private double Now() { return machine.ElapsedVirtualTime.TimeElapsed.TotalSeconds; }
         private uint Reg(long o) { uint v; return regs.TryGetValue(o, out v) ? v : 0; }
 
@@ -135,6 +155,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             double f = x - i;
             double s = stream[i] * (1 - f) + stream[(i + 1) % n] * f;
             double v = counts ? 2048 + (s - 2048) * StreamGain : 2048 + s * StreamGain / 16;
+            if(CnrFloorDbm != 0) { v += 0.25 * NoiseHz * Math.Pow(10.0, -(RfDbm() - CnrFloorDbm) / 20.0) * Gauss(); }
             return (ushort)Math.Max(0, Math.Min(4095, Math.Round(v)));
         }
 
